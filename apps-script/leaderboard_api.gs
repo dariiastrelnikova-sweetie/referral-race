@@ -44,7 +44,22 @@ var LB_CONFIG = {
   // не потрапляють у підсумок. Щоб повернути всю історію — постав null назад.
   // Перед зміною запусти lbDateAudit(): він покаже, скільки рядків випаде і
   // чи не випадуть разом з ними живі нарахування з кривою датою.
-  START_DATE: '2026-09-01',
+  START_DATE: '2026-09-29',
+
+  // Останній день гонки ВКЛЮЧНО. null = без кінця.
+  END_DATE: '2026-12-29',
+
+  // F — дата, коли реферал стартував (пише Code.gs разом із кожним нарахуванням).
+  //
+  // Правило гонки: рахуються лише реферали, що СТАРТУВАЛИ з START_DATE. Якщо
+  // кандидат був на першій стадії 27.09, а другу пройшов 03.10 — нарахування
+  // від 03.10 у рейтинг не йде: реферал почався до старту. Коїни в магазині він
+  // при цьому отримує як завжди — це правило лише лідерборду.
+  //
+  // Порожня F = ручний рядок (не з Ashby) — рахується, якщо дата в B у межах
+  // гонки. Щоб виключити такий рядок, достатньо вписати в F дату до старту.
+  // Заповнена, але нечитабельна F (напр. 'unknown') — не рахується.
+  STARTED_COL: 6,
 
   // Скільки секунд тримати відповідь у кеші (макс. 21600).
   CACHE_SECONDS: 60,
@@ -103,11 +118,14 @@ function LB_build() {
     return { updatedAt: new Date().toISOString(), count: 0, entries: [] };
   }
 
-  // Один запит на весь діапазон A:C. Колонка D свідомо не потрапляє у вибірку.
+  // A:C і F — двома окремими запитами. Колонка D свідомо не потрапляє у вибірку:
+  // суцільний діапазон A:F затягнув би в пам'ять імена кандидатів.
   var numRows = lastRow - firstRow + 1;
   var values = sheet.getRange(firstRow, 1, numRows, 3).getValues();
+  var started = sheet.getRange(firstRow, LB_CONFIG.STARTED_COL, numRows, 1).getValues();
 
   var startDate = LB_startDate();
+  var endDate = LB_endDate();
   var totals = {}; // ключ нормалізованого імені → { name, points }
 
   for (var i = 0; i < values.length; i++) {
@@ -121,7 +139,7 @@ function LB_build() {
     points = LB_toNumber(points);
     if (points === null) continue;
 
-    if (startDate && !LB_isOnOrAfter(row[LB_CONFIG.DATE_COL - 1], startDate)) continue;
+    if (LB_exclusion(row[LB_CONFIG.DATE_COL - 1], started[i][0], startDate, endDate)) continue;
 
     // Ручні рядки можуть відрізнятись регістром чи подвійними пробілами —
     // групуємо за нормалізованим ключем, показуємо перше зустрінуте написання.
@@ -183,26 +201,60 @@ function LB_toNumber(value) {
   return isFinite(num) ? num : null;
 }
 
-function LB_startDate() {
-  if (!LB_CONFIG.START_DATE) return null;
-  var parts = String(LB_CONFIG.START_DATE).split('-');
+function LB_configDate(value) {
+  if (!value) return null;
+  var parts = String(value).split('-');
   return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
 }
 
+function LB_startDate() {
+  return LB_configDate(LB_CONFIG.START_DATE);
+}
+
+function LB_endDate() {
+  return LB_configDate(LB_CONFIG.END_DATE);
+}
+
 /**
- * Колонка B буває або справжньою датою, або текстом 'dd.MM.yyyy' — залежно від
- * локалі таблиці. Обробляємо обидва випадки; нерозпізнані рядки не рахуємо.
+ * Дата з клітинки як ДЕНЬ (опівніч), або null.
+ * Колонки B і F бувають або справжньою датою, або текстом 'dd.MM.yyyy' —
+ * залежно від локалі таблиці. Обробляємо обидва випадки.
+ * Час відкидаємо, щоб 29.12 о 15:00 теж вважалося «до 29.12 включно».
  */
-function LB_isOnOrAfter(value, startDate) {
-  var date = null;
+function LB_parseDay(value) {
   if (Object.prototype.toString.call(value) === '[object Date]') {
-    date = value;
-  } else if (typeof value === 'string') {
-    var m = value.trim().match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4})$/);
-    if (m) date = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+    if (isNaN(value.getTime())) return null;
+    return new Date(value.getFullYear(), value.getMonth(), value.getDate());
   }
-  if (!date || isNaN(date.getTime())) return false;
-  return date.getTime() >= startDate.getTime();
+  if (typeof value === 'string') {
+    var m = value.trim().match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4})$/);
+    if (m) return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+  }
+  return null;
+}
+
+/**
+ * Чи йде рядок у рейтинг. Повертає '' (так) або причину, чому ні:
+ *   'unreadable' — у B нечитабельна дата
+ *   'before'     — нараховано до START_DATE
+ *   'after'      — нараховано після END_DATE
+ *   'cohort'     — реферал стартував до START_DATE (або старт невідомий)
+ */
+function LB_exclusion(dateValue, startedValue, startDate, endDate) {
+  if (!startDate && !endDate) return '';
+  var day = LB_parseDay(dateValue);
+  if (!day) return 'unreadable';
+  if (startDate && day.getTime() < startDate.getTime()) return 'before';
+  if (endDate && day.getTime() > endDate.getTime()) return 'after';
+
+  if (startDate) {
+    var blank = startedValue === null || startedValue === undefined || String(startedValue).trim() === '';
+    if (!blank) {
+      var started = LB_parseDay(startedValue);
+      if (!started || started.getTime() < startDate.getTime()) return 'cohort';
+    }
+  }
+  return '';
 }
 
 
@@ -550,10 +602,12 @@ function lbTailReport() {
 }
 
 /**
- * ТІЛЬКИ ЧИТАЄ. Аудит фільтра за датою перед тим, як його вмикати.
+ * ТІЛЬКИ ЧИТАЄ. Показує, що саме відсікають правила гонки (LB_exclusion) —
+ * окремо за кожною причиною: до старту, після фінішу, реферал стартував до
+ * START_DATE, нечитабельна дата.
  *
- * Навіщо: LB_isOnOrAfter() повертає false для всього, що не розпізналось як
- * дата. Тобто з увімкненим START_DATE зникають не лише старі рядки, а й будь-які
+ * Остання причина — найважливіша: LB_exclusion() не рахує рядок, дату якого
+ * не вдалося розпізнати. Тобто зникають не лише старі рядки, а й будь-які
  * рядки з порожньою або дивно записаною колонкою B — а це якраз ручні
  * нарахування. Ця функція показує, скільки таких.
  *
@@ -568,17 +622,21 @@ function lbDateAudit() {
     return;
   }
 
-  var values = sheet.getRange(firstRow, 1, lastRow - firstRow + 1, 3).getValues();
   var startDate = LB_startDate();
-  if (!startDate) {
-    Logger.log('START_DATE не задано — фільтр вимкнено, нічого не відсікається.');
+  var endDate = LB_endDate();
+  if (!startDate && !endDate) {
+    Logger.log('START_DATE і END_DATE не задані — фільтр вимкнено, нічого не відсікається.');
     return;
   }
 
-  var kept = 0, keptPoints = 0;
-  var tooOld = 0, tooOldPoints = 0;
-  var unreadable = 0, unreadablePoints = 0;
-  var samples = [];
+  // Як і в LB_build: A:C і F окремо, колонку D не читаємо.
+  var numRows = lastRow - firstRow + 1;
+  var values = sheet.getRange(firstRow, 1, numRows, 3).getValues();
+  var started = sheet.getRange(firstRow, LB_CONFIG.STARTED_COL, numRows, 1).getValues();
+
+  var tally = { '': [0, 0], before: [0, 0], after: [0, 0], cohort: [0, 0], unreadable: [0, 0] };
+  var manual = 0;
+  var samples = { unreadable: [], cohort: [] };
 
   for (var i = 0; i < values.length; i++) {
     var name = LB_cleanName(values[i][LB_CONFIG.NAME_COL - 1]);
@@ -587,34 +645,39 @@ function lbDateAudit() {
     if (points === null) continue;
 
     var raw = values[i][LB_CONFIG.DATE_COL - 1];
-    if (LB_isOnOrAfter(raw, startDate)) {
-      kept++; keptPoints += points;
-      continue;
-    }
+    var f = started[i][0];
+    var why = LB_exclusion(raw, f, startDate, endDate);
+    tally[why][0]++;
+    tally[why][1] += points;
 
-    // Різниця принципова: «стара» — це саме те, що ми хотіли відсікти,
-    // «нечитабельна» — це, найімовірніше, помилка, і бали зникнуть дарма.
-    var readable = Object.prototype.toString.call(raw) === '[object Date]' ||
-      (typeof raw === 'string' && /^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4})$/.test(String(raw).trim()));
-
-    if (readable) {
-      tooOld++; tooOldPoints += points;
-    } else {
-      unreadable++; unreadablePoints += points;
-      if (samples.length < 10) {
-        samples.push('рядок ' + (firstRow + i) + ': B=' + JSON.stringify(raw) + ', коїнів ' + points);
-      }
+    if (!why && String(f === null || f === undefined ? '' : f).trim() === '') manual++;
+    if (samples[why] && samples[why].length < 10) {
+      samples[why].push('рядок ' + (firstRow + i) + ': ' + name + ', B=' + JSON.stringify(raw) +
+                        ', F=' + JSON.stringify(f) + ', коїнів ' + points);
     }
   }
 
-  Logger.log('START_DATE = ' + LB_CONFIG.START_DATE);
-  Logger.log('Зараховано:   ' + kept + ' рядків, ' + keptPoints + ' коїнів');
-  Logger.log('Відсічено як старі: ' + tooOld + ' рядків, ' + tooOldPoints + ' коїнів');
-  Logger.log('ВИПАЛИ ЧЕРЕЗ НЕЧИТАБЕЛЬНУ ДАТУ: ' + unreadable + ' рядків, ' +
-             unreadablePoints + ' коїнів');
-  if (unreadable) {
+  var line = function (label, key) {
+    Logger.log(label + tally[key][0] + ' рядків, ' + tally[key][1] + ' коїнів');
+  };
+
+  Logger.log('Гонка: ' + (LB_CONFIG.START_DATE || '…') + ' — ' + (LB_CONFIG.END_DATE || '…') + ' включно');
+  line('Зараховано:                          ', '');
+  Logger.log('  з них ручних (порожня F):         ' + manual);
+  line('Нараховано до старту:                ', 'before');
+  line('Нараховано після фінішу:             ', 'after');
+  line('Реферал стартував до START_DATE:     ', 'cohort');
+  line('НЕЧИТАБЕЛЬНА ДАТА В B:               ', 'unreadable');
+
+  if (samples.cohort.length) {
+    Logger.log('');
+    Logger.log('Приклади відсічених за правилом старту реферала:');
+    for (var c = 0; c < samples.cohort.length; c++) Logger.log('  ' + samples.cohort[c]);
+  }
+  if (samples.unreadable.length) {
+    Logger.log('');
     Logger.log('Це, найпевніше, ручні рядки. Виправ дату в колонці B — інакше ці ' +
                'бали не потраплять у рейтинг:');
-    for (var j = 0; j < samples.length; j++) Logger.log('  ' + samples[j]);
+    for (var j = 0; j < samples.unreadable.length; j++) Logger.log('  ' + samples.unreadable[j]);
   }
 }

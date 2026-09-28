@@ -67,12 +67,23 @@ async function viaPublicSheet(id, tab) {
   // gviz does NOT 404 on an unknown tab name — it quietly answers with the
   // FIRST sheet in the document instead. Without this check a typo in the tab
   // name would render whatever that sheet happens to hold as if it were the
-  // standings. Column B being numeric is the cheap, specific signal.
+  // standings.
+  //
+  // Two signals, either is enough: column B is numeric, or the header row is
+  // the one publish_public.gs writes. The header check is what keeps an EMPTY
+  // board working — before the first points of the race the tab holds only the
+  // header row, gviz has no numbers to infer a type from and reports column B
+  // as a string, and the numeric check alone would show an error instead of
+  // "No points on the board yet".
   const cols = payload?.table?.cols ?? []
-  if (cols.length < 2 || cols[1]?.type !== 'number') {
+  const label = (i) => String(cols[i]?.label ?? '').trim().toLowerCase()
+  const isNumeric = cols[1]?.type === 'number'
+  const isOurHeader = label(0) === 'referrer' && label(1) === 'points'
+  if (cols.length < 2 || !(isNumeric || isOurHeader)) {
     throw new Error(
       `Sheet tab "${tab}" doesn't look like the leaderboard ` +
-        `(expected a numeric second column, got "${cols[1]?.type ?? 'nothing'}"). ` +
+        `(expected a Referrer / Points header or a numeric second column, ` +
+        `got "${cols[1]?.label || cols[1]?.type || 'nothing'}"). ` +
         'Check the tab name — an unknown one silently returns the first sheet.',
     )
   }

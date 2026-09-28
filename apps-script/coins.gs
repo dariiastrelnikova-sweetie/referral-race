@@ -20,7 +20,11 @@
  *   3) Реферали, що випали з вікна (створені давно), але ще не закриті (не Hired/Archived),
  *      перевіряються окремо через application.info — щоб Hired не пропустити.
  *
- * Рядок у звіті: [Ім'я Прізвище реферера] [дата] [коїни] [опис етапу (кандидат)]
+ * Рядок у звіті: [Ім'я Прізвище реферера] [дата] [коїни] [опис етапу (кандидат)] [—] [старт реферала]
+ *   Колонка E — ручний статус Done, скрипт її не заповнює.
+ *   Колонка F — дата, коли реферал СТАРТУВАВ (найраніше з: створення заявки, вхід у першу стадію).
+ *   На нарахування коїнів вона не впливає. Її читає лідерборд Referral Race: у гонці рахуються
+ *   лише реферали, що стартували не раніше LB_CONFIG.START_DATE (leaderboard_api.gs).
  * Вкладка "Рейтинг": формула-сума коїнів по кожному рефереру (оновлюється сама, підтягує і ручні рядки).
  *
  * ВСТАНОВЛЕННЯ / ОНОВЛЕННЯ:
@@ -162,7 +166,7 @@ function _process(apiKey, app, state, dryRun) {
     if (!d.earned[m.key]) return;
     var k = id + '|' + m.key;
     if (state.credited[k]) { parts.push(m.key + ' (вже є)'); return; }
-    var row = [d.referrerName, dateStr, m.coins, m.label + ' (' + d.candidateName + ')'];
+    var row = [d.referrerName, dateStr, m.coins, m.label + ' (' + d.candidateName + ')', '', d.startedStr];
     if (dryRun) { parts.push(m.key + ' +' + m.coins + ' НОВЕ'); n++; return; }
     if (_appendState(id, m.key, row)) { state.credited[k] = true; parts.push(m.key + ' +' + m.coins + ' ЗАРАХОВАНО'); n++; }
   });
@@ -178,11 +182,11 @@ function _process(apiKey, app, state, dryRun) {
 
 /**
  * Чисте рішення по одній заявці (НІЧОГО не пише).
- * Повертає { appId, referral, referrerName, candidateName, earned:{key:bool}, closed, info }.
+ * Повертає { appId, referral, referrerName, candidateName, startedStr, earned:{key:bool}, closed, info }.
  */
 function _decide(apiKey, app) {
   var out = { appId: app && app.id, referral: false, referrerName: '', candidateName: '',
-              earned: {}, closed: false, info: '' };
+              startedStr: '', earned: {}, closed: false, info: '' };
   if (!app || !app.id) { out.info = 'немає заявки/id'; return out; }
 
   // 1) Тільки дозволені джерела — перевіряємо ОДРАЗУ з обʼєкта списку (без зайвих запитів).
@@ -214,6 +218,17 @@ function _decide(apiKey, app) {
   var reasonType = (app.archiveReason && app.archiveReason.reasonType) || '';
   var hired      = status === 'Hired';
 
+  // Коли реферал стартував — для лідерборду гонки (колонка F). Беремо найранішу відому
+  // точку: створення заявки або вхід у будь-яку стадію. 'unknown', якщо Ashby не дав жодної:
+  // лідерборд такий рядок не зарахує — краще пропустити, ніж зарахувати реферал,
+  // що почався до старту кампанії.
+  var starts = [app.createdAt].concat(history.map(function (h) { return h.enteredStageAt; }))
+    .map(function (v) { return v ? new Date(v).getTime() : NaN; })
+    .filter(function (t) { return !isNaN(t); });
+  out.startedStr = starts.length
+    ? Utilities.formatDate(new Date(Math.min.apply(null, starts)), Session.getScriptTimeZone(), 'dd.MM.yyyy')
+    : 'unknown';
+
   // 4) Етапи
   MILESTONES.forEach(function (m) {
     out.earned[m.key] = m.key === 'hired'
@@ -222,7 +237,7 @@ function _decide(apiKey, app) {
   });
   out.closed = status === 'Hired' || status === 'Archived';
 
-  out.info = 'source="' + (srcTitle || srcType) + '", статус=' + status +
+  out.info = 'source="' + (srcTitle || srcType) + '", старт=' + out.startedStr + ', статус=' + status +
              ', стадія="' + (current && current.title) + '"' +
              (reasonText ? ', причина="' + reasonText + '" [reasonType=' + reasonType + ']' : '');
   return out;

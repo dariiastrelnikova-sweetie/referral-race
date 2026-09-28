@@ -13,15 +13,13 @@ export const ASHBY_REFERRAL_URL = 'https://app.ashbyhq.com/'
 
 // Campaign dates, shown in the footer.
 //
-// NOTE: CAMPAIGN_START is the date the campaign is announced as starting.
-// LB_CONFIG.START_DATE in apps-script/leaderboard_api.gs is the date the
-// leaderboard actually counts from, and it is still 2026-09-01. Bring the two
-// into line before launch, or the board will open showing points earned before
-// the campaign began.
-// Leave CAMPAIGN_END empty until it is decided; the footer drops the range
-// rather than printing a placeholder.
+// These are display text only. The dates the leaderboard actually counts
+// between are LB_CONFIG.START_DATE / END_DATE in apps-script/leaderboard_api.gs
+// (2026-09-29 – 2026-12-29, both inclusive) — change both places together.
+// An empty CAMPAIGN_END makes the footer drop the range rather than print a
+// placeholder.
 export const CAMPAIGN_START = '29 September'
-export const CAMPAIGN_END = ''
+export const CAMPAIGN_END = '29 December'
 
 // Who people ask about the campaign.
 export const CONTACT = 'Dariia Strelnikova (Slack)'
