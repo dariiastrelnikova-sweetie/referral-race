@@ -128,9 +128,9 @@ function podiumClass(pos) {
         </thead>
         <tbody aria-live="polite">
           <tr v-for="row in visibleEntries" :key="row.name" :class="podiumClass(row.pos)">
-            <td class="pos num">
-              {{ String(row.pos).padStart(2, '0') }}
-              <span v-if="row.tied" class="visually-hidden">tied</span>
+            <td class="pos num" :title="row.tied ? `Tied for ${row.pos}` : null">
+              <span aria-hidden="true">{{ row.label }}</span>
+              <span class="visually-hidden">{{ row.tied ? `tied for ${row.pos}` : row.pos }}</span>
             </td>
             <td class="name">{{ row.name }}</td>
             <td class="pts num">{{ row.points }}</td>
@@ -209,6 +209,8 @@ tbody tr:hover td {
   width: 72px;
   color: var(--text-muted);
   font-weight: 700;
+  /* "T10" must not break onto two lines in the narrow mobile column. */
+  white-space: nowrap;
 }
 
 .col-pts,
@@ -373,7 +375,7 @@ tr.p1 td:first-child {
   }
   .col-pos,
   .pos {
-    width: 52px;
+    width: 58px;
   }
   .col-pts,
   .pts {

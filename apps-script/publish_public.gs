@@ -34,8 +34,14 @@ var PUB_CONFIG = {
   // колонку E (ручний статус Done) переносить ЗА ЗМІСТОМ РЯДКА, а не за його
   // номером. Тому зсув рядків між таблицями нічого не ламає: Done лишається
   // біля свого нарахування, навіть якщо воно переїхало на іншу позицію.
-  // Рядки, які є лише в копії (додані вручну саме туди), не зникають —
-  // вони дописуються в кінець.
+  //
+  // Приватна таблиця — ЄДИНЕ джерело правди. Рядок, видалений у приватній,
+  // зникає і з копії при наступному дзеркаленні. Публічну копію руками не
+  // редагувати: усе, що змінено тільки в ній, перезапишеться за годину.
+  //
+  // (Раніше рядки, яких немає в приватній, зберігалися в кінці копії — «щоб не
+  // загубити ручні». На ділі це воскрешало видалені: помилкове нарахування,
+  // прибране з приватної таблиці, щогодини поверталося в публічну.)
   MIRROR_DETAIL: true,
   MIRROR_TAB: 'Employer Brand',
 
@@ -135,6 +141,9 @@ function pubPublish() {
  *
  * Ключ нечутливий до типу дати: '01.09.2026' текстом і справжня дата дають
  * однаковий ключ. Саме через цю різницю рядки й виглядали «різними».
+ *
+ * Рядки, яких більше немає в приватній таблиці, з копії прибираються — і
+ * перелічуються в лозі (без колонки D), щоб жодне видалення не було тихим.
  */
 function pubMirror() {
   var plan = PUB_mirrorPlan();
@@ -171,9 +180,9 @@ function pubMirror() {
 
   Logger.log('Здзеркалено ' + plan.fromPrivate + ' рядків із приватної таблиці.');
   Logger.log('Перенесено статусів Done: ' + plan.carriedStatuses);
-  if (plan.onlyInCopy) {
-    Logger.log('Збережено рядків, яких немає в приватній таблиці: ' + plan.onlyInCopy +
-               ' (дописані в кінець).');
+  if (plan.dropped.length) {
+    Logger.log('Прибрано з копії рядків, яких більше немає в приватній таблиці: ' + plan.dropped.length);
+    PUB_logDropped(plan.dropped);
   }
   return plan.rows.length;
 }
@@ -187,15 +196,14 @@ function pubMirrorAudit() {
   Logger.log('Рядків зараз у публічній копії:  ' + plan.dstRows);
   Logger.log('Статусів Done у копії:           ' + plan.statusesInCopy);
   Logger.log('  з них знайдуть свій рядок:     ' + plan.carriedStatuses);
-  Logger.log('Рядків лише в копії (збережемо в кінці): ' + plan.onlyInCopy);
+  Logger.log('Рядків лише в копії (буде прибрано): ' + plan.dropped.length);
   Logger.log('Разом після дзеркалення:         ' + plan.rows.length);
 
-  var lost = plan.statusesInCopy - plan.carriedStatuses - plan.statusesInCarried;
-  if (lost > 0) {
+  if (plan.dropped.length) {
     Logger.log('');
-    Logger.log('УВАГА: ' + lost + ' статусів Done стоять біля рядків, яких немає ' +
-               'у приватній таблиці і які не вдалося зіставити. Вони не зникнуть — ' +
-               'ці рядки дописуються в кінець разом зі статусом.');
+    Logger.log('Цих рядків немає в приватній таблиці, тож із копії вони зникнуть. ' +
+               'Якщо якийсь із них потрібен — додай його в ПРИВАТНУ таблицю:');
+    PUB_logDropped(plan.dropped);
   }
   Logger.log('');
   Logger.log('Нічого не записано. Запусти pubMirror(), щоб застосувати.');
@@ -244,7 +252,7 @@ function pubMirrorDiff() {
 
   var plan = PUB_mirrorPlan();
   Logger.log('Дзеркалення записало б рядків: ' + plan.rows.length +
-             ' (з приватної ' + plan.fromPrivate + ', лише в копії ' + plan.onlyInCopy + ')');
+             ' (з приватної ' + plan.fromPrivate + '; прибрано б із копії ' + plan.dropped.length + ')');
   if (PUB_CONFIG.MAX_SHRINK > 0 && plan.dstRows > 0) {
     var floor = Math.floor(plan.dstRows * (1 - PUB_CONFIG.MAX_SHRINK));
     Logger.log('Поріг запобіжника: не менше ' + floor + ' рядків. ' +
@@ -252,6 +260,16 @@ function pubMirrorDiff() {
   }
   Logger.log('');
   Logger.log('Нічого не записано.');
+}
+
+/** Перелік рядків, що зникають із копії. Колонку D не показує. */
+function PUB_logDropped(dropped) {
+  for (var i = 0; i < dropped.length && i < 30; i++) {
+    var v = dropped[i].values;
+    Logger.log('  рядок ' + dropped[i].row + ': ' + LB_cleanName(v[0]) + ' | ' +
+               PUB_dateKey(v[1]) + ' | ' + v[2] + (String(v[4] || '').trim() ? ' | ' + v[4] : ''));
+  }
+  if (dropped.length > 30) Logger.log('  … і ще ' + (dropped.length - 30));
 }
 
 /** Друкує перші 2 і останні 3 рядки вибірки. Колонку D не показує. */
@@ -273,8 +291,8 @@ function PUB_logSample(pad, rows) {
 
 /**
  * Готує підсумковий вміст вкладки. Нічого не пише.
- * Повертає рядки [A, B, C, D, E] у порядку приватної таблиці, а вкінці —
- * рядки, які існують лише в копії.
+ * Повертає рядки [A, B, C, D, E] рівно в порядку приватної таблиці, а окремо —
+ * рядки копії, яких у приватній немає (dropped: їх буде прибрано).
  */
 function PUB_mirrorPlan() {
   var firstRow = LB_CONFIG.HEADER_ROWS + 1;
@@ -296,11 +314,10 @@ function PUB_mirrorPlan() {
   }
 
   // Розкладаємо рядки копії: ті, що мають пару в приватній, віддають свій
-  // статус; решта — це нарахування, додані лише в копію, їх треба зберегти.
+  // статус; решти в приватній уже немає — їх прибираємо.
   var statusQueue = {};
-  var carried = [];
+  var dropped = [];
   var statusesInCopy = 0;
-  var statusesInCarried = 0;
 
   for (var j = 0; j < old.length; j++) {
     if (!LB_cleanName(old[j][0])) continue;
@@ -313,8 +330,7 @@ function PUB_mirrorPlan() {
       if (!statusQueue[key]) statusQueue[key] = [];
       statusQueue[key].push(old[j][4]);
     } else {
-      carried.push([old[j][0], old[j][1], old[j][2], old[j][3], old[j][4]]);
-      if (hasStatus) statusesInCarried++;
+      dropped.push({ row: firstRow + j, values: old[j] });
     }
   }
 
@@ -337,11 +353,10 @@ function PUB_mirrorPlan() {
     dstLast: dstLast,
     dstRows: old.length,
     fromPrivate: src.length,
-    onlyInCopy: carried.length,
+    dropped: dropped,
     statusesInCopy: statusesInCopy,
-    statusesInCarried: statusesInCarried,
     carriedStatuses: carriedStatuses,
-    rows: rows.concat(carried),
+    rows: rows,
   };
 }
 

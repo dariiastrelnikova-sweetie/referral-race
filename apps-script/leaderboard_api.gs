@@ -681,3 +681,73 @@ function lbDateAudit() {
     for (var j = 0; j < samples.unreadable.length; j++) Logger.log('  ' + samples.unreadable[j]);
   }
 }
+
+/**
+ * ТІЛЬКИ ЧИТАЄ. Чому рядок у «Employer Brand» не вдається видалити або він
+ * «сам відновлюється».
+ *
+ * Скрипти цього проєкту в приватну таблицю пишуть лише одним шляхом — appendRow
+ * у poll() (4 рази на день, з дедупом). Тож якщо рядок повертається одразу,
+ * причина в самій таблиці: захист діапазону, формула, що генерує рядки, фільтр
+ * або чужий скрипт/інтеграція. Ця функція перевіряє все, що видно зсередини.
+ *
+ * Формули з колонки D не друкуються — лише їхні адреси.
+ */
+function lbSheetDiagnose() {
+  var sheet = LB_reportSheet();
+  var ss = sheet.getParent();
+  Logger.log('Таблиця: "' + ss.getName() + '"  id=' + ss.getId());
+  Logger.log('Вкладка: «' + sheet.getName() + '», getLastRow()=' + sheet.getLastRow() +
+             ', getMaxRows()=' + sheet.getMaxRows());
+  Logger.log('Хто запускає: ' + Session.getEffectiveUser().getEmail());
+  Logger.log('');
+
+  // 1. Захист. Захищений діапазон — найчастіша причина «видаляю, а він на місці».
+  var prSheet = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET);
+  var prRange = sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE);
+  Logger.log('ЗАХИСТ: вкладка ' + prSheet.length + ', діапазонів ' + prRange.length);
+  prSheet.concat(prRange).forEach(function (p) {
+    var where = p.getProtectionType() === SpreadsheetApp.ProtectionType.SHEET
+      ? 'вся вкладка' : p.getRange().getA1Notation();
+    var unprot = '';
+    if (p.getProtectionType() === SpreadsheetApp.ProtectionType.SHEET) {
+      var u = p.getUnprotectedRanges();
+      if (u.length) unprot = ', крім ' + u.map(function (r) { return r.getA1Notation(); }).join(' ');
+    }
+    Logger.log('  ' + where + unprot + ' | "' + (p.getDescription() || '') + '"' +
+               ' | лише попередження: ' + p.isWarningOnly() + ' | я можу редагувати: ' + p.canEdit());
+  });
+  Logger.log('');
+
+  // 2. Фільтр.
+  Logger.log('ФІЛЬТР на вкладці: ' + (sheet.getFilter() ? 'так (' + sheet.getFilter().getRange().getA1Notation() + ')' : 'ні'));
+  Logger.log('');
+
+  // 3. Формули в A:F — якщо рядки генерує формула, видалення нічого не дасть.
+  var last = Math.max(sheet.getLastRow(), 1);
+  var formulas = sheet.getRange(1, 1, last, 6).getFormulas();
+  var perCol = [0, 0, 0, 0, 0, 0];
+  var samples = [];
+  for (var r = 0; r < formulas.length; r++) {
+    for (var c = 0; c < 6; c++) {
+      var f = formulas[r][c];
+      if (!f) continue;
+      perCol[c]++;
+      if (samples.length < 15) {
+        var a1 = String.fromCharCode(65 + c) + (r + 1);
+        samples.push('  ' + a1 + (c === 3 ? '  (колонка D — текст формули не показую)' : ': ' + f.slice(0, 120)));
+      }
+    }
+  }
+  Logger.log('ФОРМУЛИ в A:F: A=' + perCol[0] + ' B=' + perCol[1] + ' C=' + perCol[2] +
+             ' D=' + perCol[3] + ' E=' + perCol[4] + ' F=' + perCol[5]);
+  samples.forEach(function (s) { Logger.log(s); });
+  Logger.log('');
+
+  // 4. Тригери цього проєкту (видно лише власні — чужі не показуються).
+  var trig = ScriptApp.getProjectTriggers();
+  Logger.log('ТРИГЕРИ проєкту (мої): ' + trig.length);
+  trig.forEach(function (t) {
+    Logger.log('  ' + t.getHandlerFunction() + ' | ' + t.getEventType());
+  });
+}

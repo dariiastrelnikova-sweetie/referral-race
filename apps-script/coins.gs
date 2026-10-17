@@ -2,6 +2,7 @@
  * Ashby -> Google Sheet: нарахування реферальних коїнів за ТРИ етапи (полінг, без вебхука).
  *
  * Етапи (накопичуються, кожен — окремий рядок у таблиці):
+ *   Referral submitted — 5  реферала ПОДАНО на вакансію з APPLIED_BONUS.JOB_IDS у вікні дат (див. нижче)
  *   Phone Screen  — 20   кандидат пройшов далі стадії "Phone Screen"
  *   HM Interview  — 30   кандидат пройшов далі стадії "HM Interview"
  *   Hired         — 50   статус заявки Hired (також автоматично зараховує два попередні етапи)
@@ -48,12 +49,41 @@ var CONFIG = {
   RUN_AT_MINUTE: 0          // хвилина (0–59); запуск БЛИЗЬКО цього часу (±кілька хв — обмеження Apps Script)
 };
 
+// ====== Бонус за поданий реферал ======
+// +COINS рефереру, щойно на вакансію з JOB_IDS ПОДАНО реферала: джерело з SOURCES_ALLOWED,
+// заповнений Credited To, статус не Lead. Окремий рядок у звіті, дедуп — як в усіх етапів
+// (applicationId + 'applied' у __processed_app_ids), тож двічі не нарахується.
+//
+// Вікно рахується за датою СТВОРЕННЯ заявки, а не за датою нарахування: реферал, поданий
+// 25.10, отримає бонус, навіть якщо poll() побачить його лише 26.10.
+//
+// Реферал на ці вакансії БЕЗ Credited To не нараховується, а записується у вкладку
+// REVIEW_TAB. Коли в Ashby заповнять Credited To — бонус нарахується сам при наступному poll().
+var APPLIED_BONUS = {
+  COINS: 5,
+  JOB_IDS: [
+    'd4558c4c-955d-4e13-93e8-017841f2449a', // Automation QA Engineer (Integrations)
+    '9f868885-9e4f-4b86-9c2d-74bd098660a6', // Backend Engineer - Banking Fiat
+    '9d9286f2-f841-4b0e-a886-580b5f8e46ef', // Middle\Senior Regulatory Compliance Officer
+    '982c6b25-8f3d-436b-b6f9-d4bd91b865ba', // Admin Manager
+    '8f95a095-ef79-4bd2-8269-ff461d202e37', // Junior Business Analyst (AM)
+    '07374e28-2489-4d73-bb0d-aed0ad4fa079', // Sales Engineer (IM)
+    'dbf934e4-39a1-4a3b-af2d-84073f653812', // Enterprise Sales Executive (Junior/Middle)
+  ],
+  FROM: '2026-10-19', // включно, за таймзоною проєкту
+  TO:   '2026-10-25', // включно
+
+  REVIEW_TAB: 'Потребує перевірки',
+};
+
 // ====== Етапи нарахування ======
 // stageNames — можливі назви стадії в Ashby (без урахування регістру). Для 'hired' назви не потрібні —
 // етап визначається статусом заявки. Порядок у масиві = порядок рядків у таблиці.
 // onReach: true  — коїни за те, що кандидат ДІЙШОВ до цієї стадії.
 // onReach: false — коїни за те, що кандидат ПРОЙШОВ її далі (в історії є пізніша стадія).
 var MILESTONES = [
+  // stageNames порожні: це не стадія, а сам факт поданої заявки (див. APPLIED_BONUS і _decide).
+  { key: 'applied',      stageNames: [],               coins: APPLIED_BONUS.COINS, onReach: true, label: 'Referral submitted' },
   { key: 'phone_screen', stageNames: ['Phone Screen'], coins: 20, onReach: false, label: 'Phone screen passed' },
   { key: 'hm_interview', stageNames: ['HM Interview'], coins: 30, onReach: true,  label: 'HM interview reached' },
   { key: 'hired',        stageNames: [],               coins: 50, onReach: false, label: 'Offer accepted' }
@@ -155,7 +185,16 @@ function poll() {
  */
 function _process(apiKey, app, state, dryRun) {
   var d = _decide(apiKey, app);
-  if (!d.referral) return 0;
+  if (!d.referral) {
+    if (d.needsReview) {
+      if (dryRun) {
+        Logger.log('ПОТРЕБУЄ ПЕРЕВІРКИ (буде у «' + APPLIED_BONUS.REVIEW_TAB + '»): ' + d.candidateName + ' | ' + d.info);
+      } else if (_appendReview(d)) {
+        Logger.log('ПОТРЕБУЄ ПЕРЕВІРКИ — додано у «' + APPLIED_BONUS.REVIEW_TAB + '»: ' + d.candidateName + ' | ' + d.info);
+      }
+    }
+    return 0;
+  }
   var id = String(d.appId), n = 0;
 
   if (!state.tracked[id] && !dryRun) { _appendState(id, MARK_TRACKED, null); state.tracked[id] = true; }
@@ -168,13 +207,14 @@ function _process(apiKey, app, state, dryRun) {
     if (state.credited[k]) { parts.push(m.key + ' (вже є)'); return; }
     var row = [d.referrerName, dateStr, m.coins, m.label + ' (' + d.candidateName + ')', '', d.startedStr];
     if (dryRun) { parts.push(m.key + ' +' + m.coins + ' НОВЕ'); n++; return; }
-    if (_appendState(id, m.key, row)) { state.credited[k] = true; parts.push(m.key + ' +' + m.coins + ' ЗАРАХОВАНО'); n++; }
+    if (_appendState(id, m.key, row, d.referrerEmail)) { state.credited[k] = true; parts.push(m.key + ' +' + m.coins + ' ЗАРАХОВАНО'); n++; }
   });
 
   if (d.closed && !state.closed[id] && !dryRun) { _appendState(id, MARK_CLOSED, null); state.closed[id] = true; }
 
   if (n > 0 || dryRun) {
-    Logger.log((n > 0 ? 'НАРАХУВАННЯ: ' : 'без змін: ') + d.referrerName + ' -> ' + d.candidateName +
+    Logger.log((n > 0 ? 'НАРАХУВАННЯ: ' : 'без змін: ') + d.referrerName +
+               (d.referrerEmail ? ' <' + d.referrerEmail + '>' : '') + ' -> ' + d.candidateName +
                ' | ' + (parts.length ? parts.join(', ') : 'жодного етапу') + ' | ' + d.info);
   }
   return n;
@@ -182,11 +222,13 @@ function _process(apiKey, app, state, dryRun) {
 
 /**
  * Чисте рішення по одній заявці (НІЧОГО не пише).
- * Повертає { appId, referral, referrerName, candidateName, startedStr, earned:{key:bool}, closed, info }.
+ * Повертає { appId, referral, referrerName, referrerEmail, candidateName, startedStr, jobTitle,
+ *            createdStr, source, bonusJob, needsReview, earned:{key:bool}, closed, info }.
  */
 function _decide(apiKey, app) {
-  var out = { appId: app && app.id, referral: false, referrerName: '', candidateName: '',
-              startedStr: '', earned: {}, closed: false, info: '' };
+  var out = { appId: app && app.id, referral: false, referrerName: '', referrerEmail: '', candidateName: '',
+              startedStr: '', jobTitle: '', createdStr: '', source: '', bonusJob: false, needsReview: false,
+              earned: {}, closed: false, info: '' };
   if (!app || !app.id) { out.info = 'немає заявки/id'; return out; }
 
   // 1) Тільки дозволені джерела — перевіряємо ОДРАЗУ з обʼєкта списку (без зайвих запитів).
@@ -203,12 +245,26 @@ function _decide(apiKey, app) {
     if (full) app = full;
   }
 
+  // Вакансія і дата подання — для бонусу за поданий реферал.
+  var jobId = String((app.job && app.job.id) || app.jobId || '').toLowerCase();
+  out.jobTitle      = (app.job && app.job.title) || jobId;
+  out.createdStr    = app.createdAt
+    ? Utilities.formatDate(new Date(app.createdAt), Session.getScriptTimeZone(), 'yyyy-MM-dd') : '';
+  out.source        = srcTitle || srcType;
+  out.bonusJob      = _appliedEligible(jobId, out.createdStr);
+  out.candidateName = (app.candidate && app.candidate.name) || '';
+
   // 2) Реферер з поля "Credited To"
   var u = app.creditedToUser;
-  if (!u || (!u.firstName && !u.lastName)) { out.info = 'реферал без Credited To'; return out; }
+  if (!u || (!u.firstName && !u.lastName)) {
+    // На бонусну вакансію — у звіт для ручної перевірки, щоб реферал не загубився мовчки.
+    out.needsReview = out.bonusJob;
+    out.info = 'реферал без Credited To, вакансія="' + out.jobTitle + '", подано ' + out.createdStr;
+    return out;
+  }
   out.referral      = true;
   out.referrerName  = _toLatin([u.firstName, u.lastName].filter(String).join(' ').trim());
-  out.candidateName = (app.candidate && app.candidate.name) || '';
+  out.referrerEmail = u.email || '';
 
   // 3) Історія стадій і статус
   var history    = _ashbyHistory(apiKey, app.id);
@@ -231,13 +287,16 @@ function _decide(apiKey, app) {
 
   // 4) Етапи
   MILESTONES.forEach(function (m) {
+    // Поданий реферал: бонусна вакансія у вікні дат і це справжня заявка, а не Lead.
+    if (m.key === 'applied') { out.earned.applied = out.bonusJob && status !== 'Lead'; return; }
     out.earned[m.key] = m.key === 'hired'
       ? hired
       : hired || _stageEarned(m.stageNames, history, status, reasonType, m.onReach); // найм = усі етапи пройдено
   });
   out.closed = status === 'Hired' || status === 'Archived';
 
-  out.info = 'source="' + (srcTitle || srcType) + '", старт=' + out.startedStr + ', статус=' + status +
+  out.info = 'source="' + (srcTitle || srcType) + '", вакансія="' + out.jobTitle + '", подано ' + out.createdStr +
+             ', старт=' + out.startedStr + ', статус=' + status +
              ', стадія="' + (current && current.title) + '"' +
              (reasonText ? ', причина="' + reasonText + '" [reasonType=' + reasonType + ']' : '');
   return out;
@@ -439,10 +498,54 @@ function _loadState() {
 }
 
 /**
+ * Чи дає заявка бонус за поданий реферал: вакансія у JOB_IDS і дата подання
+ * (createdDay, 'yyyy-MM-dd' за таймзоною проєкту) у вікні FROM–TO.
+ */
+function _appliedEligible(jobId, createdDay) {
+  var B = APPLIED_BONUS;
+  var id = String(jobId || '').toLowerCase();
+  var lower = function (a) { return a.map(function (x) { return String(x).toLowerCase(); }); };
+  if (!id || !createdDay || lower(B.JOB_IDS).indexOf(id) === -1) return false;
+  return createdDay >= B.FROM && createdDay <= B.TO;
+}
+
+/**
+ * Дописує реферал без Credited To у вкладку ручної перевірки (видиму — для рекрутерів).
+ * Один рядок на заявку. Повертає true, якщо реально дописали.
+ */
+function _appendReview(d) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var ss = SpreadsheetApp.getActive();
+    var sh = ss.getSheetByName(APPLIED_BONUS.REVIEW_TAB);
+    if (!sh) {
+      sh = ss.insertSheet(APPLIED_BONUS.REVIEW_TAB);
+      sh.appendRow(['Виявлено', 'applicationId', 'Вакансія', 'Подано', 'Джерело', 'Кандидат', 'Що зробити']);
+      sh.setFrozenRows(1);
+    }
+    var last = sh.getLastRow();
+    if (last > 1) {
+      var ids = sh.getRange(2, 2, last - 1, 1).getValues();
+      for (var i = 0; i < ids.length; i++) if (String(ids[i][0]) === String(d.appId)) return false;
+    }
+    sh.appendRow([
+      Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd.MM.yyyy HH:mm'),
+      String(d.appId), d.jobTitle, d.createdStr, d.source, d.candidateName,
+      'Заповнити Credited To в Ashby — бонус нарахується сам при наступному poll()',
+    ]);
+    return true;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
  * Дописує запис стану [appId, key, дата] і, якщо row не null, рядок у звіт.
+ * Для нарахувань четвертою колонкою пише email реферера (creditedToUser.email).
  * Не дублює пару appId+key. Повертає true, якщо реально дописали.
  */
-function _appendState(appId, key, row) {
+function _appendState(appId, key, row, email) {
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
@@ -451,7 +554,7 @@ function _appendState(appId, key, row) {
     var exists = _stateRows(state).some(function (r) { return String(r[0]) === String(appId) && _rowKey(r) === key; });
     if (exists) return false;
     if (row) _reportSheet(ss).appendRow(row);
-    state.appendRow([String(appId), key, new Date()]);
+    state.appendRow(email ? [String(appId), key, new Date(), email] : [String(appId), key, new Date()]);
     return true;
   } finally {
     lock.releaseLock();
@@ -494,6 +597,61 @@ function testDryRun() {
 
   Logger.log('--- Сухий прогін: переглянуто ' + stats.scanned + ', поза вікном ' + stats.rechecked +
              ', нових нарахувань було б ' + stats.newCredits + '. (нічого не записано) ---');
+}
+
+/**
+ * Сухий прогін САМЕ бонусу за поданий реферал (нічого не пише).
+ * Іде тим самим шляхом, що й poll(): сканує заявки за LOOKBACK_DAYS і лишає ті, що на
+ * вакансіях з APPLIED_BONUS.JOB_IDS. Для кожної каже, чи буде +5 і кому.
+ */
+function testAppliedBonus() {
+  var apiKey = CONFIG.ASHBY_API_KEY;
+  var state  = _loadState();
+  var jobs   = APPLIED_BONUS.JOB_IDS.map(function (x) { return String(x).toLowerCase(); });
+  var stats  = { scanned: 0, withJob: 0, onBonusJobs: 0, wouldCredit: 0, already: 0, review: 0 };
+
+  Logger.log('Бонус +' + APPLIED_BONUS.COINS + ' | вікно ' + APPLIED_BONUS.FROM + ' — ' + APPLIED_BONUS.TO);
+
+  // Звірка білого списку з Ashby: друкарська помилка в UUID інакше мовчки дала б «0 заявок».
+  APPLIED_BONUS.JOB_IDS.forEach(function (jid) {
+    var r = _ashbyRaw(apiKey, 'job.info', { id: jid });
+    Logger.log('  вакансія ' + jid + ': ' +
+               (r && r.success && r.results ? '"' + r.results.title + '" (' + r.results.status + ')'
+                                            : 'НЕ ЗНАЙДЕНО — перевір UUID'));
+  });
+
+  _scanWindow(apiKey, function (app) {
+    stats.scanned++;
+    var jobId = String((app.job && app.job.id) || app.jobId || '').toLowerCase();
+    if (jobId) stats.withJob++;
+    if (jobs.indexOf(jobId) === -1) return;
+    stats.onBonusJobs++;
+
+    var d = _decide(apiKey, app);
+    var line;
+    if (d.needsReview) {
+      stats.review++;
+      line = 'ПОТРЕБУЄ ПЕРЕВІРКИ (немає Credited To)';
+    } else if (!d.referral) {
+      line = 'не рахується: ' + d.info;
+    } else if (!d.earned.applied) {
+      line = 'не рахується: подано ' + d.createdStr + ' (поза вікном) або статус Lead';
+    } else if (state.credited[String(d.appId) + '|applied']) {
+      stats.already++;
+      line = 'вже нараховано раніше';
+    } else {
+      stats.wouldCredit++;
+      line = '+' + APPLIED_BONUS.COINS + ' НОВЕ → ' + d.referrerName + ' <' + d.referrerEmail + '>';
+    }
+    Logger.log('  ' + d.createdStr + ' | ' + (d.candidateName || app.id) + ' | ' + line);
+  });
+
+  Logger.log('--- Переглянуто заявок ' + stats.scanned + ' (з вакансією в даних: ' + stats.withJob + '), ' +
+             'на бонусних вакансіях ' + stats.onBonusJobs + ': нових нарахувань було б ' + stats.wouldCredit +
+             ', вже є ' + stats.already + ', на ручну перевірку ' + stats.review + '. (нічого не записано) ---');
+  if (stats.scanned && !stats.withJob) {
+    Logger.log('УВАГА: у жодної заявки зі списку немає job.id — бонус не спрацює. Скинь цей лог.');
+  }
 }
 
 /** ТЕСТ 3. Детальна діагностика ОДНІЄЇ заявки (нічого не пише). Встав applicationId. */
@@ -564,4 +722,202 @@ function testScheduleSoon() {
   ScriptApp.newTrigger('poll').timeBased().at(when).create();
   Logger.log('poll заплановано приблизно на ' +
              Utilities.formatDate(when, Session.getScriptTimeZone(), 'HH:mm:ss') + '. Дивись Executions.');
+}
+
+// ============================================================
+// ====== РУЧНЕ ВИПРАВЛЕННЯ ======
+// ============================================================
+
+/**
+ * Видаляє ОДИН помилковий рядок зі звітної вкладки — скриптом, від імені того,
+ * хто запускає.
+ *
+ * Заповни три значення нижче й натисни Run. Рядок видаляється, лише якщо в ньому
+ * справді те ім'я й ті коїни, що вказано, — щоб зсув таблиці не призвів до
+ * видалення чужого рядка.
+ *
+ * Після видалення функція чекає 15 секунд і перераховує: якщо такий рядок
+ * знову з'явився, лог скаже це прямо — тоді його відновлює щось поза цим
+ * скриптом (інша інтеграція чи чужий тригер).
+ *
+ * Стан дедупу (__processed_app_ids) НЕ чіпає — саме він не дає poll() додати
+ * той самий етап повторно. Щоб не з'являлися НОВІ етапи цього кандидата, прибери
+ * "Credited To" у заявці в Ashby.
+ *
+ * Значення тут можна вписати прямо в редакторі: це разова дія, а наступний
+ * npm run deploy поверне функцію до порожніх значень.
+ */
+function fixDeleteRow() {
+  var ROW = 0;              // <-- номер рядка (цифра зліва в таблиці)
+  var EXPECT_REFERRER = ''; // <-- ім'я в колонці A цього рядка, як у таблиці
+  var EXPECT_COINS = 0;     // <-- коїни в колонці C цього рядка
+
+  if (!ROW || !EXPECT_REFERRER || !EXPECT_COINS) {
+    Logger.log('Заповни ROW, EXPECT_REFERRER і EXPECT_COINS на початку fixDeleteRow().');
+    return;
+  }
+  if (ROW <= CONFIG.REPORT_HEADER_ROWS) {
+    Logger.log('Рядок ' + ROW + ' — це шапка. Нічого не видалено.');
+    return;
+  }
+
+  var sh = _reportSheet(SpreadsheetApp.getActive());
+  if (ROW > sh.getLastRow()) {
+    Logger.log('У вкладці лише ' + sh.getLastRow() + ' рядків. Нічого не видалено.');
+    return;
+  }
+
+  // Колонки A:C — колонку D (кандидат) не читаємо і не друкуємо.
+  var v = sh.getRange(ROW, 1, 1, 3).getValues()[0];
+  var name = String(v[0] || '').replace(/\s+/g, ' ').trim();
+  var want = String(EXPECT_REFERRER).replace(/\s+/g, ' ').trim();
+  if (name.toLowerCase() !== want.toLowerCase() || Number(v[2]) !== Number(EXPECT_COINS)) {
+    Logger.log('НЕ ЗБІГАЄТЬСЯ — нічого не видалено. У рядку ' + ROW + ': "' + name + '", коїнів ' + v[2] +
+               '. Очікувалось: "' + want + '", коїнів ' + EXPECT_COINS + '.');
+    return;
+  }
+
+  var sameBefore = _fixCountSame(sh, v);
+  Logger.log('Видаляю рядок ' + ROW + ': ' + name + ' | ' + v[1] + ' | ' + v[2] +
+             '  (рядків з таким самим ім\'ям, датою й коїнами до видалення: ' + sameBefore + ')');
+
+  sh.deleteRow(ROW);
+  SpreadsheetApp.flush();
+
+  var sameAfter = _fixCountSame(sh, v);
+  Logger.log('Одразу після видалення: ' + sameAfter);
+
+  Utilities.sleep(15000);
+  SpreadsheetApp.flush();
+  var sameLater = _fixCountSame(sh, v);
+  Logger.log('Через 15 секунд:        ' + sameLater);
+
+  if (sameLater < sameBefore) {
+    Logger.log('ГОТОВО: рядок видалено і він не повернувся. Тепер запусти pubPublish() у publish_public.gs.');
+  } else {
+    Logger.log('РЯДОК ПОВЕРНУВСЯ. Цей скрипт його не відновлює — це робить щось ззовні ' +
+               '(інша інтеграція, add-on або тригер іншого акаунта). Скинь цей лог.');
+  }
+}
+
+/** Скільки рядків мають те саме ім'я, дату й коїни (A:C). */
+function _fixCountSame(sh, v) {
+  var first = CONFIG.REPORT_HEADER_ROWS + 1;
+  var last = sh.getLastRow();
+  if (last < first) return 0;
+  var day = function (x) {
+    return Object.prototype.toString.call(x) === '[object Date]'
+      ? Utilities.formatDate(x, Session.getScriptTimeZone(), 'yyyy-MM-dd') : String(x).trim();
+  };
+  var key = String(v[0]).replace(/\s+/g, ' ').trim().toLowerCase() + '|' + day(v[1]) + '|' + Number(v[2]);
+  return sh.getRange(first, 1, last - first + 1, 3).getValues().filter(function (r) {
+    return String(r[0]).replace(/\s+/g, ' ').trim().toLowerCase() + '|' + day(r[1]) + '|' + Number(r[2]) === key;
+  }).length;
+}
+
+/**
+ * ТІЛЬКИ ЧИТАЄ. Показує, що видалить fixTestBonusRemove(): нарахування бонусу +5
+ * за ТЕСТОВОЮ вакансією, їхні записи в __processed_app_ids і рядки у «Потребує перевірки».
+ */
+function fixTestBonusPreview() {
+  _fixTestBonus(false);
+}
+
+/** Видаляє те, що показав fixTestBonusPreview(). Після — запусти pubPublish(). */
+function fixTestBonusRemove() {
+  _fixTestBonus(true);
+}
+
+/**
+ * Тестові нарахування визначаються ТОЧНО, а не за датою чи міткою: беремо записи
+ * 'applied' із __processed_app_ids, для кожного питаємо Ashby, на яку вакансію заявка,
+ * і чіпаємо лише заявки на TEST_JOB_ID. Тож справжні бонуси за робочими вакансіями
+ * не зачепляться, навіть якщо poll() встиг їх нарахувати.
+ * Рядок у звіті знаходимо за описом 'Referral submitted (Кандидат)' і 5 коїнами.
+ */
+function _fixTestBonus(apply) {
+  var TEST_JOB_ID = '6110f4ca-c54d-4e80-b535-ff8c53abf864';
+  var apiKey = CONFIG.ASHBY_API_KEY;
+  var ss = SpreadsheetApp.getActive();
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var jobOf = {}; // appId -> { job, label } (кешуємо запити до Ashby)
+    var lookup = function (appId) {
+      if (!jobOf[appId]) {
+        var app = _ashby(apiKey, 'application.info', { applicationId: appId });
+        jobOf[appId] = {
+          job: String((app && ((app.job && app.job.id) || app.jobId)) || '').toLowerCase(),
+          label: 'Referral submitted (' + ((app && app.candidate && app.candidate.name) || '') + ')',
+        };
+      }
+      return jobOf[appId];
+    };
+
+    // 1) Лог нарахувань: записи 'applied' на тестову вакансію.
+    var st = _stateSheet(ss);
+    var stLast = st.getLastRow();
+    var stVals = stLast ? st.getRange(1, 1, stLast, 2).getValues() : [];
+    var stateRows = [];
+    var need = {}; // опис рядка -> скільки таких рядків видалити
+    for (var i = 0; i < stVals.length; i++) {
+      if (!String(stVals[i][0]) || _rowKey(stVals[i]) !== 'applied') continue;
+      var info = lookup(String(stVals[i][0]));
+      if (info.job !== TEST_JOB_ID) continue;
+      stateRows.push(i + 1);
+      need[info.label] = (need[info.label] || 0) + 1;
+    }
+
+    // 2) Звіт: рядки з цим описом і 5 коїнами (з кінця — нові нарахування внизу).
+    var rep = _reportSheet(ss);
+    var first = CONFIG.REPORT_HEADER_ROWS + 1;
+    var repLast = rep.getLastRow();
+    var repVals = repLast >= first ? rep.getRange(first, 1, repLast - first + 1, 4).getValues() : [];
+    var reportRows = [];
+    for (var j = repVals.length - 1; j >= 0; j--) {
+      var label = String(repVals[j][3] || '').trim();
+      if (need[label] > 0 && Number(repVals[j][2]) === APPLIED_BONUS.COINS) {
+        need[label]--;
+        reportRows.push({ row: first + j, name: repVals[j][0], date: repVals[j][1] });
+      }
+    }
+    var missing = Object.keys(need).reduce(function (a, k) { return a + need[k]; }, 0);
+
+    // 3) «Потребує перевірки»: рядки заявок на тестову вакансію.
+    var rv = ss.getSheetByName(APPLIED_BONUS.REVIEW_TAB);
+    var reviewRows = [];
+    if (rv && rv.getLastRow() > 1) {
+      var ids = rv.getRange(2, 2, rv.getLastRow() - 1, 1).getValues();
+      for (var r = 0; r < ids.length; r++) {
+        if (String(ids[r][0]) && lookup(String(ids[r][0])).job === TEST_JOB_ID) reviewRows.push(r + 2);
+      }
+    }
+
+    Logger.log('Тестова вакансія ' + TEST_JOB_ID);
+    Logger.log('  нарахувань +5 у звіті:            ' + reportRows.length);
+    reportRows.forEach(function (x) {
+      Logger.log('    рядок ' + x.row + ': ' + x.name + ' | ' +
+                 (x.date instanceof Date ? Utilities.formatDate(x.date, Session.getScriptTimeZone(), 'dd.MM.yyyy') : x.date));
+    });
+    Logger.log('  записів у __processed_app_ids:    ' + stateRows.length);
+    Logger.log('  рядків у «' + APPLIED_BONUS.REVIEW_TAB + '»: ' + reviewRows.length);
+    if (missing) {
+      Logger.log('  (ще ' + missing + ' нарахувань із логу не знайдено у звіті — певно, їх уже видалили вручну)');
+    }
+
+    if (!apply) {
+      Logger.log('Нічого не видалено. Якщо список правильний — запусти fixTestBonusRemove().');
+      return;
+    }
+
+    // Видаляємо знизу вгору, щоб номери рядків вище не зсувались.
+    var desc = function (a, b) { return b - a; };
+    reportRows.map(function (x) { return x.row; }).sort(desc).forEach(function (n) { rep.deleteRow(n); });
+    stateRows.sort(desc).forEach(function (n) { st.deleteRow(n); });
+    if (rv) reviewRows.sort(desc).forEach(function (n) { rv.deleteRow(n); });
+    SpreadsheetApp.flush();
+    Logger.log('ВИДАЛЕНО. Тепер запусти pubPublish() у publish_public.gs — синхронізує публічну таблицю й рейтинг.');
+  } finally {
+    lock.releaseLock();
+  }
 }

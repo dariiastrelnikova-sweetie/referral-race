@@ -129,10 +129,18 @@ function rank(entries) {
   })
 }
 
+/*
+ * Shared positions are labelled the golf way — "T3" means tied for third — so a
+ * tie reads as a tie instead of a repeated number. Unique positions stay plain
+ * and always equal the real place: T1, T1, T3, T3, T3, 6, 7, T8, T8, 10.
+ */
 function markTies(ranked) {
   const counts = new Map()
   ranked.forEach((row) => counts.set(row.pos, (counts.get(row.pos) || 0) + 1))
-  return ranked.map((row) => ({ ...row, tied: counts.get(row.pos) > 1 }))
+  return ranked.map((row) => {
+    const tied = counts.get(row.pos) > 1
+    return { ...row, tied, label: tied ? `T${row.pos}` : String(row.pos) }
+  })
 }
 
 function normalise(payload) {
