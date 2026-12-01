@@ -61,6 +61,12 @@ var LB_CONFIG = {
   // Заповнена, але нечитабельна F (напр. 'unknown') — не рахується.
   STARTED_COL: 6,
 
+  // Хто не бере участі в гонці (організатори). Їхні рядки лишаються в таблиці й
+  // коїни в магазині нараховуються як завжди — вони лише не потрапляють у рейтинг.
+  // Ім'я як у колонці A; регістр і зайві пробіли не мають значення.
+  HIDDEN_REFERRERS: ['Dariia Strelnikova', 'Alina Karamushko', 'Yaroslava Dobrenka', 'Olha Butenko',
+                     'Kateryna Kozlenko', 'Kateryna Myronenko'],
+
   // Скільки секунд тримати відповідь у кеші (макс. 21600).
   CACHE_SECONDS: 60,
 };
@@ -135,6 +141,7 @@ function LB_build() {
 
     var name = LB_cleanName(rawName);
     if (!name) continue;
+    if (LB_isHidden(name)) continue;
 
     points = LB_toNumber(points);
     if (points === null) continue;
@@ -199,6 +206,13 @@ function LB_toNumber(value) {
   if (normalised === '' || !/^-?\d+(\.\d+)?$/.test(normalised)) return null;
   var num = parseFloat(normalised);
   return isFinite(num) ? num : null;
+}
+
+function LB_isHidden(name) {
+  var key = LB_cleanName(name).toLowerCase();
+  return (LB_CONFIG.HIDDEN_REFERRERS || []).some(function (h) {
+    return LB_cleanName(h).toLowerCase() === key;
+  });
 }
 
 function LB_configDate(value) {
