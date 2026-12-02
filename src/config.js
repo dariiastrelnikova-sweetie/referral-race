@@ -22,7 +22,7 @@ export const CAMPAIGN_START = '29 September'
 export const CAMPAIGN_END = '29 December'
 
 // Who people ask about the campaign.
-export const CONTACT = 'Dariia Strelnikova (Slack)'
+export const CONTACT = 'Valeriia Shakhunova (Slack)'
 
 // The Apps Script web app URL (…/exec). Set VITE_LEADERBOARD_URL in .env.
 // When it is empty the app falls back to the bundled mock data and shows a
