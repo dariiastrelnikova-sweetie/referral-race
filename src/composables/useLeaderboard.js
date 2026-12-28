@@ -145,13 +145,17 @@ function markTies(ranked) {
 
 function normalise(payload) {
   const raw = Array.isArray(payload?.entries) ? payload.entries : []
+  // Sort by points only — on a tie, keep the order the sheet already gives us
+  // (Array.sort is stable), since LB_build() in leaderboard_api.gs breaks ties
+  // by first-hire date, data this page never receives. Re-sorting ties here
+  // by name would silently throw that away.
   const cleaned = raw
     .map((entry) => ({
       name: String(entry.name ?? '').trim(),
       points: Number(entry.points),
     }))
     .filter((entry) => entry.name !== '' && Number.isFinite(entry.points))
-    .sort((a, b) => b.points - a.points || a.name.localeCompare(b.name))
+    .sort((a, b) => b.points - a.points)
 
   return {
     entries: markTies(rank(cleaned)),

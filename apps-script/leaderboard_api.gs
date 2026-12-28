@@ -132,12 +132,14 @@ function LB_build() {
 
   var startDate = LB_startDate();
   var endDate = LB_endDate();
-  var totals = {}; // ключ нормалізованого імені → { name, points }
+  var hireCoins = LB_hireCoins();
+  var totals = {}; // ключ нормалізованого імені → { name, points, firstHireTime }
 
   for (var i = 0; i < values.length; i++) {
     var row = values[i];
     var rawName = row[LB_CONFIG.NAME_COL - 1];
     var points = row[LB_CONFIG.POINTS_COL - 1];
+    var startedVal = started[i][0];
 
     var name = LB_cleanName(rawName);
     if (!name) continue;
@@ -146,13 +148,25 @@ function LB_build() {
     points = LB_toNumber(points);
     if (points === null) continue;
 
-    if (LB_exclusion(row[LB_CONFIG.DATE_COL - 1], started[i][0], startDate, endDate)) continue;
+    if (LB_exclusion(row[LB_CONFIG.DATE_COL - 1], startedVal, startDate, endDate)) continue;
 
     // Ручні рядки можуть відрізнятись регістром чи подвійними пробілами —
     // групуємо за нормалізованим ключем, показуємо перше зустрінуте написання.
     var key = name.toLowerCase();
-    if (!totals[key]) totals[key] = { name: name, points: 0 };
+    if (!totals[key]) totals[key] = { name: name, points: 0, firstHireTime: null };
     totals[key].points += points;
+
+    // Тай-брейк за датою першого найму (для однакових балів, замість абетки):
+    // рядок найму — це Ashby-нарахування (колонка F заповнена, не ручний рядок)
+    // рівно на hireCoins балів; інші етапи такого значення не дають (5/10/20/
+    // 25/30), тож колонку D для цього читати не треба.
+    var blankStarted = startedVal === null || startedVal === undefined || String(startedVal).trim() === '';
+    if (!blankStarted && points === hireCoins) {
+      var hireDay = LB_parseDay(row[LB_CONFIG.DATE_COL - 1]);
+      if (hireDay && (totals[key].firstHireTime === null || hireDay.getTime() < totals[key].firstHireTime)) {
+        totals[key].firstHireTime = hireDay.getTime();
+      }
+    }
   }
 
   var entries = [];
@@ -162,6 +176,9 @@ function LB_build() {
 
   entries.sort(function (a, b) {
     if (b.points !== a.points) return b.points - a.points;
+    var aHire = a.firstHireTime === null ? Infinity : a.firstHireTime;
+    var bHire = b.firstHireTime === null ? Infinity : b.firstHireTime;
+    if (aHire !== bHire) return aHire - bHire;
     return a.name.localeCompare(b.name);
   });
 
@@ -183,6 +200,20 @@ function testLeaderboard() {
 }
 
 // ---------------------------------------------------------------- helpers
+
+/**
+ * Скільки балів дає етап 'hired' — беремо з MILESTONES у coins.gs (той самий
+ * глобальний простір імен), щоб не тримати це число в двох файлах окремо.
+ * 50 — запасний варіант, якщо з якоїсь причини MILESTONES не завантажений.
+ */
+function LB_hireCoins() {
+  if (typeof MILESTONES !== 'undefined') {
+    for (var i = 0; i < MILESTONES.length; i++) {
+      if (MILESTONES[i].key === 'hired') return MILESTONES[i].coins;
+    }
+  }
+  return 50;
+}
 
 function LB_reportSheet() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
